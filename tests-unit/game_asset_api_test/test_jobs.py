@@ -1,0 +1,242 @@
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from aiohttp import web
+from PIL import Image
+
+from game_asset_api.comfy_client import ComfyClient, image_records
+from game_asset_api.contracts import AssetRequest, parse_asset_request
+from game_asset_api.jobs import JobRunner, JobStatus, JobStore, _resolve_output_image
+
+
+def _request(**overrides) -> AssetRequest:
+    return parse_asset_request(
+        {
+            "character_prompt": "armored knight",
+            "action_prompt": "walking in place",
+            "frame_count": 2,
+            "sprite_size": 64,
+            "seed": 7,
+            **overrides,
+        }
+    )
+
+
+def _history(images_by_node: dict[str, list[dict[str, str]]]) -> dict[str, object]:
+    return {
+        "status": {"status_str": "success", "messages": []},
+        "outputs": {
+            node_id: {"images": images} for node_id, images in images_by_node.items()
+        },
+    }
+
+
+def _write_png(path: Path, color: tuple[int, int, int, int]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGBA", (2, 2), color).save(path)
+
+
+def test_job_store_persists_typed_job_and_allows_first_transition(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+
+    job = store.create(_request())
+    transitioned = store.transition(job.id, JobStatus.GENERATING_CHARACTER)
+
+    assert transitioned.status is JobStatus.GENERATING_CHARACTER
+    manifest_path = tmp_path / "jobs" / job.id / "job.json"
+    assert manifest_path.is_file()
+    assert not manifest_path.with_suffix(".json.tmp").exists()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["id"] == job.id
+    assert manifest["request"]["character_prompt"] == "armored knight"
+    assert store.read(job.id).status is JobStatus.GENERATING_CHARACTER
+
+
+def test_job_store_rejects_transition_out_of_terminal_state(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    job = store.create(_request())
+    store.transition(job.id, JobStatus.FAILED, error="no model")
+
+    with pytest.raises(ValueError, match="terminal"):
+        store.transition(job.id, JobStatus.POSTPROCESSING)
+
+
+@pytest.mark.asyncio
+async def test_comfy_client_submits_prompt_and_reads_completed_history(aiohttp_client):
+    submitted: list[dict[str, object]] = []
+    polls = 0
+
+    async def submit(request):
+        submitted.append(await request.json())
+        return web.json_response({"prompt_id": "prompt-1"})
+
+    async def history(request):
+        nonlocal polls
+        polls += 1
+        return web.json_response(
+            {"prompt-1": _history({"16": [{"filename": "frame.png", "subfolder": "game_assets/job", "type": "output"}]})}
+        )
+
+    app = web.Application()
+    app.router.add_post("/prompt", submit)
+    app.router.add_get("/history/{prompt_id}", history)
+    server = await aiohttp_client(app)
+    client = ComfyClient(base_url=str(server.make_url("")), session=server.session)
+
+    prompt_id = await client.submit({"1": {"class_type": "SaveImage"}})
+    history_entry = await client.wait_for_prompt(prompt_id)
+
+    assert prompt_id == "prompt-1"
+    assert submitted == [{"prompt": {"1": {"class_type": "SaveImage"}}}]
+    assert polls == 1
+    assert image_records(history_entry, "16") == [
+        {"filename": "frame.png", "subfolder": "game_assets/job", "type": "output"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_comfy_client_raises_for_execution_error(aiohttp_client):
+    async def history(request):
+        return web.json_response(
+            {
+                "prompt-1": {
+                    "status": {
+                        "messages": [["execution_error", {"exception_message": "model path leaked\\ntraceback"}]]
+                    },
+                    "outputs": {},
+                }
+            }
+        )
+
+    app = web.Application()
+    app.router.add_get("/history/{prompt_id}", history)
+    server = await aiohttp_client(app)
+    client = ComfyClient(base_url=str(server.make_url("")), session=server.session)
+
+    with pytest.raises(RuntimeError, match="model path leaked") as error:
+        await client.wait_for_prompt("prompt-1")
+
+    assert "\n" not in str(error.value)
+
+
+def test_image_records_rejects_missing_or_malformed_images():
+    with pytest.raises(ValueError, match="images"):
+        image_records({"outputs": {"16": {}}}, "16")
+    with pytest.raises(ValueError, match="images"):
+        image_records({"outputs": {"16": {"images": ["not-an-object"]}}}, "16")
+
+
+def test_output_image_rejects_drive_relative_records(tmp_path):
+    with pytest.raises(ValueError, match="relative"):
+        _resolve_output_image(
+            tmp_path,
+            {"type": "output", "filename": "C:escape.png", "subfolder": ""},
+        )
+
+
+class _FakeComfyClient:
+    def __init__(self, character_history, action_history):
+        self.character_history = character_history
+        self.action_history = action_history
+        self.submitted: list[dict[str, dict[str, object]]] = []
+        self.active_waits = 0
+        self.max_active_waits = 0
+
+    async def submit(self, graph):
+        self.submitted.append(graph)
+        return f"prompt-{len(self.submitted)}"
+
+    async def wait_for_prompt(self, prompt_id, timeout_seconds=1800):
+        self.active_waits += 1
+        self.max_active_waits = max(self.max_active_waits, self.active_waits)
+        await asyncio.sleep(0)
+        self.active_waits -= 1
+        if len(self.submitted) % 2:
+            return self.character_history
+        return self.action_history
+
+
+@pytest.mark.asyncio
+async def test_job_runner_serializes_jobs_and_writes_relative_assets(tmp_path):
+    root = tmp_path / "jobs"
+    output_root = tmp_path / "output" / "game_assets" / "source"
+    _write_png(output_root / "reference_rgb.png", (255, 0, 0, 255))
+    _write_png(output_root / "character.png", (0, 255, 0, 128))
+    source_colors = [
+        (255, 0, 0, 255),
+        (255, 255, 0, 255),
+        (0, 255, 0, 255),
+        (0, 255, 255, 255),
+        (0, 0, 255, 255),
+    ]
+    for index, color in enumerate(source_colors):
+        _write_png(output_root / f"source-{index:03d}.png", color)
+
+    character_history = _history(
+        {
+            "11": [{"filename": "reference_rgb.png", "subfolder": "game_assets/source", "type": "output"}],
+            "12": [{"filename": "character.png", "subfolder": "game_assets/source", "type": "output"}],
+        }
+    )
+    action_history = _history(
+        {
+            "16": [
+                {"filename": f"source-{index:03d}.png", "subfolder": "game_assets/source", "type": "output"}
+                for index in reversed(range(5))
+            ]
+        }
+    )
+    client = _FakeComfyClient(character_history, action_history)
+    runner = JobRunner(root, client)
+    runner.start()
+    first = runner.enqueue(_request())
+    second = runner.enqueue(_request(character_prompt="mage"))
+    await runner.join()
+    await runner.stop()
+
+    completed = runner.store.read(first.id)
+    assert completed.status is JobStatus.COMPLETED
+    assert runner.store.read(second.id).status is JobStatus.COMPLETED
+    assert client.max_active_waits == 1
+    assert (tmp_path / "input" / "game_assets" / first.id / "reference.png").is_file()
+    frames = sorted((root / first.id / "frames").glob("*.png"))
+    assert [frame.name for frame in frames] == ["000.png", "001.png"]
+    with Image.open(frames[0]) as first_frame:
+        assert first_frame.getpixel((0, 0)) == source_colors[0]
+    with Image.open(frames[1]) as second_frame:
+        assert second_frame.getpixel((0, 0)) == source_colors[4]
+    for path in (root / first.id / "character.png", root / first.id / "spritesheet.png"):
+        with Image.open(path) as image:
+            assert image.mode == "RGBA"
+
+    metadata = json.loads((root / first.id / "metadata.json").read_text(encoding="utf-8"))
+    assert metadata["source_frame_count"] == 5
+    assert metadata["source_frame_indices"] == [0, 4]
+    assert metadata["output_frames"] == ["000.png", "001.png"]
+    assert metadata["sprite_sheet"] == {"filename": "spritesheet.png", "columns": 2, "rows": 1}
+    assert completed.outputs["spritesheet"] == f"/assets/{first.id}/spritesheet.png"
+    assert all(value.startswith(f"/assets/{first.id}/") for value in completed.outputs.values())
+
+
+@pytest.mark.asyncio
+async def test_job_runner_rejects_traversal_output_records_before_copying(tmp_path):
+    root = tmp_path / "jobs"
+    character_history = _history(
+        {
+            "11": [{"filename": "../outside.png", "subfolder": "game_assets", "type": "output"}],
+            "12": [{"filename": "character.png", "subfolder": "game_assets", "type": "output"}],
+        }
+    )
+    client = _FakeComfyClient(character_history, _history({"16": []}))
+    runner = JobRunner(root, client)
+    runner.start()
+    job = runner.enqueue(_request())
+    await runner.join()
+    await runner.stop()
+
+    failed = runner.store.read(job.id)
+    assert failed.status is JobStatus.FAILED
+    assert "relative" in (failed.error or "") or "output" in (failed.error or "")
+    assert not (tmp_path / "input" / "game_assets" / job.id / "reference.png").exists()
