@@ -129,7 +129,7 @@
           "7",
           0
         ],
-        "filename_prefix": "game_assets/example-knight/reference_rgb"
+        "filename_prefix": "game_assets/example-job/reference_rgb"
       }
     },
     "12": {
@@ -139,7 +139,7 @@
           "10",
           0
         ],
-        "filename_prefix": "game_assets/example-knight/character"
+        "filename_prefix": "game_assets/example-job/character"
       }
     }
   }

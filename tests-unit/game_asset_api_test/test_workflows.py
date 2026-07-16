@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from game_asset_api.contracts import parse_asset_request
 
 
@@ -56,6 +58,31 @@ def test_action_workflow_uses_reference_as_the_wan_start_image():
     assert graph["10"]["inputs"]["start_image"] == ["9", 0]
 
 
+def test_reference_input_path_is_controlled_by_the_job_id():
+    workflows = _workflows_module()
+    reference_path = getattr(workflows, "reference_input_path", None)
+
+    assert reference_path is not None
+    assert reference_path("job-1") == "game_assets/job-1/reference.png"
+
+
+def test_action_workflow_rejects_an_uncontrolled_reference_path():
+    workflows = _workflows_module()
+    request = parse_asset_request({"character_prompt": "knight", "action_prompt": "idle"})
+
+    with pytest.raises(ValueError, match="expected input path"):
+        workflows.build_action_workflow(request, "job-1", "../../outside.png")
+
+
+@pytest.mark.parametrize("job_id", ["", "../escape", "job/path", "job space", "job.1"])
+def test_character_workflow_rejects_unsafe_job_ids(job_id):
+    workflows = _workflows_module()
+    request = parse_asset_request({"character_prompt": "knight", "action_prompt": "idle"})
+
+    with pytest.raises(ValueError, match="job_id"):
+        workflows.build_character_workflow(request, job_id)
+
+
 def test_export_script_writes_prompt_wrapped_workflow_json_artifacts():
     script = ROOT / "scripts" / "export_game_asset_workflows.py"
 
@@ -66,3 +93,12 @@ def test_export_script_writes_prompt_wrapped_workflow_json_artifacts():
         with path.open(encoding="utf-8") as workflow_file:
             workflow = json.load(workflow_file)
         assert isinstance(workflow.get("prompt"), dict)
+
+    action = json.loads(
+        (ROOT / "user" / "default" / "workflows" / "pixel_character_action_api.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert action["prompt"]["9"]["inputs"]["image"] == (
+        "game_assets/example-job/reference.png"
+    )

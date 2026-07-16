@@ -60,7 +60,7 @@
     "9": {
       "class_type": "LoadImage",
       "inputs": {
-        "image": "game_assets/example-knight/character_00001_.png"
+        "image": "game_assets/example-job/reference.png"
       }
     },
     "10": {
@@ -166,7 +166,7 @@
           "15",
           0
         ],
-        "filename_prefix": "game_assets/example-knight/wan_frames"
+        "filename_prefix": "game_assets/example-job/wan_frames"
       }
     }
   }

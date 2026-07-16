@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import re
+
 from game_asset_api.contracts import AssetRequest
 from game_asset_api.postprocess import wan_source_frame_count
 from game_asset_api.prompting import NEGATIVE, build_action_prompt, build_character_prompt
 
 
 Workflow = dict[str, dict[str, object]]
+JOB_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def reference_input_path(job_id: str) -> str:
+    """Return the controlled ComfyUI input filename for a job reference image."""
+    return f"game_assets/{_validate_job_id(job_id)}/reference.png"
 
 
 def build_character_workflow(request: AssetRequest, job_id: str) -> Workflow:
     """Build the ComfyUI API prompt graph for a character reference image."""
+    job_id = _validate_job_id(job_id)
     return {
         "1": {
             "class_type": "CheckpointLoaderSimple",
@@ -91,6 +100,12 @@ def build_action_workflow(
     request: AssetRequest, job_id: str, reference_image: str
 ) -> Workflow:
     """Build the ComfyUI API prompt graph for a character action sequence."""
+    expected_reference_image = reference_input_path(job_id)
+    if reference_image != expected_reference_image:
+        raise ValueError(
+            f"reference_image must equal expected input path: {expected_reference_image}"
+        )
+
     return {
         "1": {
             "class_type": "UNETLoader",
@@ -129,7 +144,7 @@ def build_action_workflow(
         },
         "9": {
             "class_type": "LoadImage",
-            "inputs": {"image": reference_image},
+            "inputs": {"image": expected_reference_image},
         },
         "10": {
             "class_type": "Wan22ImageToVideoLatent",
@@ -187,3 +202,9 @@ def build_action_workflow(
             },
         },
     }
+
+
+def _validate_job_id(job_id: str) -> str:
+    if not isinstance(job_id, str) or not JOB_ID_PATTERN.fullmatch(job_id):
+        raise ValueError("job_id must contain only ASCII letters, digits, hyphens, and underscores")
+    return job_id
