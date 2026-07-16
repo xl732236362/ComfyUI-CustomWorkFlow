@@ -25,20 +25,25 @@ class AssetRequest:
     sprite_size: int = 128
 
 
-def parse_asset_request(data: Mapping[str, object]) -> AssetRequest:
+def parse_asset_request(data: object) -> AssetRequest:
     """Validate *data* and return the normalized asset generation request."""
-    character_prompt = _trimmed_text(data.get("character_prompt"))
-    action_prompt = _trimmed_text(data.get("action_prompt"))
+    if not isinstance(data, Mapping):
+        raise RequestError("request body must be an object")
+
+    character_prompt = _optional_text(data, "character_prompt")
+    action_prompt = _optional_text(data, "action_prompt")
     if not character_prompt or not action_prompt:
         raise RequestError("character_prompt and action_prompt are required")
 
-    camera = _trimmed_text(data.get("camera"))
+    camera = _optional_text(data, "camera")
     if camera is not None and camera not in CAMERAS:
         raise RequestError("camera is invalid")
 
-    camera_prompt = _trimmed_text(data.get("camera_prompt"))
+    camera_prompt = _optional_text(data, "camera_prompt")
     if camera == "custom" and not camera_prompt:
         raise RequestError("camera_prompt is required when camera is custom")
+    if camera != "custom" and camera_prompt:
+        raise RequestError("camera_prompt is only valid when camera is custom")
 
     frame_count = data.get("frame_count", 8)
     if (
@@ -56,7 +61,7 @@ def parse_asset_request(data: Mapping[str, object]) -> AssetRequest:
     ):
         raise RequestError("sprite_size must be one of 64, 96, 128, 256")
 
-    seed = data.get("seed")
+    seed = _parse_seed(data["seed"]) if "seed" in data else None
     return AssetRequest(
         character_prompt=character_prompt,
         action_prompt=action_prompt,
@@ -68,5 +73,24 @@ def parse_asset_request(data: Mapping[str, object]) -> AssetRequest:
     )
 
 
-def _trimmed_text(value: object | None) -> str | None:
-    return value.strip() if isinstance(value, str) else None
+def _optional_text(data: Mapping[object, object], field: str) -> str | None:
+    if field not in data:
+        return None
+
+    value = data[field]
+    if not isinstance(value, str):
+        raise RequestError(f"{field} must be a string")
+    return value.strip()
+
+
+def _parse_seed(value: object) -> int:
+    if isinstance(value, bool):
+        raise RequestError("seed must be an integer")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdecimal():
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    raise RequestError("seed must be an integer")

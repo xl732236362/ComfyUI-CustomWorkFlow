@@ -42,6 +42,51 @@ def test_missing_required_prompts_are_rejected(data):
         parse_asset_request(data)
 
 
+def test_non_object_request_body_is_rejected():
+    with pytest.raises(RequestError, match="^request body must be an object$"):
+        parse_asset_request([])
+
+
+@pytest.mark.parametrize("seed", [None, True, 1.5, [], "", "invalid"])
+def test_invalid_seed_values_are_rejected(seed):
+    with pytest.raises(RequestError, match="^seed must be an integer$"):
+        parse_asset_request(
+            {
+                "character_prompt": "knight",
+                "action_prompt": "run",
+                "seed": seed,
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("character_prompt", ["knight"]),
+        ("action_prompt", ["run"]),
+        ("camera", ["side"]),
+        ("camera_prompt", ["front view"]),
+    ],
+)
+def test_non_string_prompt_fields_are_rejected(field, value):
+    data = {"character_prompt": "knight", "action_prompt": "run", field: value}
+
+    with pytest.raises(RequestError, match=rf"^{field} must be a string$"):
+        parse_asset_request(data)
+
+
+def test_camera_prompt_cannot_override_a_fixed_camera():
+    with pytest.raises(RequestError, match="^camera_prompt is only valid when camera is custom$"):
+        parse_asset_request(
+            {
+                "character_prompt": "knight",
+                "action_prompt": "run",
+                "camera": "side",
+                "camera_prompt": "front view",
+            }
+        )
+
+
 def test_invalid_camera_is_rejected():
     with pytest.raises(RequestError, match="^camera is invalid$"):
         parse_asset_request(
