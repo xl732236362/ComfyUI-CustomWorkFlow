@@ -42,6 +42,17 @@ def _request() -> AssetRequest:
     )
 
 
+def _create_directory_junction(link: Path, target: Path) -> None:
+    junction = subprocess.run(
+        ["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if junction.returncode != 0:
+        pytest.skip("directory junctions are unavailable in this environment")
+
+
 @pytest.mark.asyncio
 async def test_post_asset_request_queues_valid_request_and_rejects_invalid_camera(
     aiohttp_client, tmp_path
@@ -119,6 +130,26 @@ async def test_job_status_exposes_completed_assets_in_frame_order(aiohttp_client
 
 
 @pytest.mark.asyncio
+async def test_failed_job_error_redacts_internal_paths(aiohttp_client, tmp_path):
+    runner = _FakeRunner(tmp_path)
+    job = runner.enqueue(_request())
+    runner.store.transition(
+        job.id,
+        JobStatus.FAILED,
+        error="could not open E:\\private\\secret.png or /srv/private/secret.png",
+    )
+    client = await aiohttp_client(create_app(runner))
+
+    response = await client.get(f"/v1/jobs/{job.id}")
+    payload = await response.json()
+
+    assert response.status == 200
+    assert payload["error"] == "could not open <internal-path> or <internal-path>"
+    assert "E:" not in payload["error"]
+    assert "secret.png" not in payload["error"]
+
+
+@pytest.mark.asyncio
 async def test_assets_are_scoped_to_the_requested_job_directory(aiohttp_client, tmp_path):
     runner = _FakeRunner(tmp_path)
     job = runner.enqueue(_request())
@@ -143,25 +174,42 @@ async def test_assets_are_scoped_to_the_requested_job_directory(aiohttp_client, 
 
 
 @pytest.mark.asyncio
-async def test_assets_reject_a_symlinked_job_directory(aiohttp_client, tmp_path):
+async def test_assets_reject_a_junctioned_job_directory_with_lstat_fallback(
+    aiohttp_client, monkeypatch, tmp_path
+):
     runner = _FakeRunner(tmp_path)
     job = runner.enqueue(_request())
+    sibling = runner.enqueue(_request())
     job_directory = runner.jobs_root / job.id
-    external_directory = tmp_path / "external" / job.id
-    external_directory.parent.mkdir()
-    job_directory.rename(external_directory)
-    (external_directory / "private.png").write_bytes(b"private")
-    junction = subprocess.run(
-        ["cmd.exe", "/d", "/c", "mklink", "/J", str(job_directory), str(external_directory)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if junction.returncode != 0:
-        pytest.skip("directory junctions are unavailable in this environment")
+    displaced_directory = tmp_path / "displaced" / job.id
+    displaced_directory.parent.mkdir()
+    job_directory.rename(displaced_directory)
+    (runner.jobs_root / sibling.id / "private.png").write_bytes(b"private")
+    _create_directory_junction(job_directory, runner.jobs_root / sibling.id)
+    monkeypatch.setattr(Path, "is_junction", None)
     client = await aiohttp_client(create_app(runner))
 
     response = await client.get(f"/assets/{job.id}/private.png")
+
+    assert response.status == 404
+
+
+@pytest.mark.asyncio
+async def test_assets_reject_a_junctioned_candidate_with_lstat_fallback(
+    aiohttp_client, monkeypatch, tmp_path
+):
+    runner = _FakeRunner(tmp_path)
+    job = runner.enqueue(_request())
+    target_directory = runner.jobs_root / job.id / "source"
+    target_directory.mkdir()
+    (target_directory / "private.png").write_bytes(b"private")
+    _create_directory_junction(
+        runner.jobs_root / job.id / "frames", target_directory
+    )
+    monkeypatch.setattr(Path, "is_junction", None)
+    client = await aiohttp_client(create_app(runner))
+
+    response = await client.get(f"/assets/{job.id}/frames/private.png")
 
     assert response.status == 404
 
