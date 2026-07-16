@@ -65,11 +65,11 @@ MODEL_SPECS = (
         sha256="3f5062b8400c94b7159665b21ba5c62acdcd7682262743d7f2aefedef00e6581",
     ),
     ModelSpec(
-        filename="CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors",
+        filename="CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors",
         relative_dir="clip_vision",
-        url="https://hf-mirror.com/h94/IP-Adapter/resolve/main/sdxl_models/image_encoder/model.safetensors",
-        size=3_689_912_664,
-        sha256="657723e09f46a7c3957df651601029f66b1748afb12b419816330f16ed45d64d",
+        url="https://hf-mirror.com/h94/IP-Adapter/resolve/main/models/image_encoder/model.safetensors",
+        size=2_528_373_448,
+        sha256="6ca9667da1ca9e0b0f75e46bb030f7e011f44f86cbfb8d5a36590fcd7507b030",
     ),
 )
 

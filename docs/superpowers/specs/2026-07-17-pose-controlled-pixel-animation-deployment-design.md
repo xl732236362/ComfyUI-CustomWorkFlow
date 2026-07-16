@@ -45,7 +45,7 @@ with resumable transfers:
 | --- | --- | --- | --- |
 | `models/controlnet/OpenPoseXL2.safetensors` | `thibaud/controlnet-openpose-sdxl-1.0/OpenPoseXL2.safetensors` | `5a4b928cb1e93748217900cb66d4135bf70d932d2924232f925910fad9e43a92` | 4.66 GB |
 | `models/ipadapter/ip-adapter-plus_sdxl_vit-h.safetensors` | `h94/IP-Adapter/sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors` | `3f5062b8400c94b7159665b21ba5c62acdcd7682262743d7f2aefedef00e6581` | 0.79 GB |
-| `models/clip_vision/CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors` | `h94/IP-Adapter/sdxl_models/image_encoder/model.safetensors` | `657723e09f46a7c3957df651601029f66b1748afb12b419816330f16ed45d64d` | 3.44 GB |
+| `models/clip_vision/CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors` | `h94/IP-Adapter/models/image_encoder/model.safetensors` | `6ca9667da1ca9e0b0f75e46bb030f7e011f44f86cbfb8d5a36590fcd7507b030` | 2.35 GB |
 
 The ControlNet model card is tagged `license:other`; deployment records that
 source and does not alter its license terms. DWPose support assets are acquired
@@ -61,7 +61,7 @@ mirror. This keeps their cache layout compatible with the node implementation.
 3. Load SDXL Base, apply Pixel Art XL, encode the character/action prompt, and
    create a 512 square latent.
 4. Apply OpenPoseXL2 through `ControlNetLoader` and `ControlNetApplyAdvanced`.
-5. Apply the IP-Adapter Plus SDXL model with its BigG clip-vision encoder to
+5. Apply the IP-Adapter Plus SDXL model with its ViT-H clip-vision encoder to
    preserve costume, weapon, palette, and silhouette.
 6. Sample one image with a fixed seed, decode, remove the background through
    BiRefNet, invert the foreground mask before `JoinImageWithAlpha`, and scale

@@ -27,7 +27,7 @@
 
 ### Task 1: Extend The Verified Model Installer
 
-- [ ] Add failing assertions for `OpenPoseXL2.safetensors`, `ip-adapter-plus_sdxl_vit-h.safetensors`, and `CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors` with the exact sizes and SHA-256 values from the approved design.
+- [ ] Add failing assertions for `OpenPoseXL2.safetensors`, `ip-adapter-plus_sdxl_vit-h.safetensors`, and `CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors` with the exact sizes and SHA-256 values from the approved design.
 - [ ] Run `E:\ComfyUI\.venv\Scripts\python.exe -m pytest tests-unit\game_asset_api_test\test_model_manifest.py -q` and confirm the new filenames fail lookup.
 - [ ] Add the three `ModelSpec` entries using `https://hf-mirror.com/.../resolve/main/...` URLs and add `--root` parsing to `scripts/install_game_asset_models.py`.
 - [ ] Re-run the focused test and confirm it passes.
@@ -51,7 +51,7 @@
 ### Task 4: Build The Pose-Controlled API Graph Under TDD
 
 - [ ] After node installation, inspect the installed node mappings and running `/object_info` schemas for the IP-Adapter loader/application nodes and core ControlNet nodes.
-- [ ] Write a failing graph test requiring SDXL + Pixel Art XL, pose `LoadImage`, `ControlNetLoader(OpenPoseXL2)`, `ControlNetApplyAdvanced`, IP-Adapter Plus with BigG clip vision, KSampler, BiRefNet, `InvertMask`, nearest-exact scaling, and `SaveImage`.
+- [ ] Write a failing graph test requiring SDXL + Pixel Art XL, pose `LoadImage`, `ControlNetLoader(OpenPoseXL2)`, `ControlNetApplyAdvanced`, IP-Adapter Plus with ViT-H clip vision, KSampler, BiRefNet, `InvertMask`, nearest-exact scaling, and `SaveImage`.
 - [ ] Run `E:\ComfyUI\.venv\Scripts\python.exe -m pytest tests-unit\game_asset_api_test\test_pose_workflow.py -q` and confirm import failure.
 - [ ] Implement the smallest graph matching the installed schemas and export `user/default/workflows/pose_controlled_pixel_action_api.json`.
 - [ ] Validate every class type against `/object_info` and every loader filename against its advertised options.
