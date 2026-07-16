@@ -154,6 +154,37 @@ def test_string_seed_is_coerced_to_an_integer():
     assert isinstance(request.seed, int)
 
 
+@pytest.mark.parametrize(
+    "seed",
+    [-1, 18_446_744_073_709_551_616, "18446744073709551616"],
+)
+def test_seed_outside_ksampler_range_is_rejected(seed):
+    with pytest.raises(
+        RequestError, match="^seed must be between 0 and 18446744073709551615$"
+    ):
+        parse_asset_request(
+            {
+                "character_prompt": "knight",
+                "action_prompt": "run",
+                "seed": seed,
+            }
+        )
+
+
+@pytest.mark.parametrize("seed", [18_446_744_073_709_551_615, "18446744073709551615"])
+def test_ksampler_maximum_seed_is_accepted(seed):
+    request = parse_asset_request(
+        {
+            "character_prompt": "knight",
+            "action_prompt": "run",
+            "seed": seed,
+        }
+    )
+
+    assert request.seed == 18_446_744_073_709_551_615
+    assert isinstance(request.seed, int)
+
+
 def test_side_camera_character_prompt_uses_requested_character_and_pixel_style():
     request = parse_asset_request(
         {

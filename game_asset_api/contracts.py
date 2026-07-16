@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 CAMERAS = {"side", "front", "top_down", "three_quarter", "custom"}
 SPRITE_SIZES = {64, 96, 128, 256}
+MAX_SEED = 18_446_744_073_709_551_615
 
 
 class RequestError(ValueError):
@@ -87,10 +88,15 @@ def _parse_seed(value: object) -> int:
     if isinstance(value, bool):
         raise RequestError("seed must be an integer")
     if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.isdecimal():
+        seed = value
+    elif isinstance(value, str) and value.isdecimal():
         try:
-            return int(value)
+            seed = int(value)
         except ValueError:
-            pass
-    raise RequestError("seed must be an integer")
+            raise RequestError("seed must be an integer") from None
+    else:
+        raise RequestError("seed must be an integer")
+
+    if not 0 <= seed <= MAX_SEED:
+        raise RequestError("seed must be between 0 and 18446744073709551615")
+    return seed
