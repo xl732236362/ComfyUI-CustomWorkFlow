@@ -16,9 +16,8 @@ from game_asset_api.jobs import Job, JobRunner, JobStatus
 
 
 _MAX_PUBLIC_ERROR_LENGTH = 500
-_INTERNAL_PATH_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/]\S*|/\S*)"
-)
+_PUBLIC_ERROR_FALLBACK = "generation failed due to an internal error"
+_ABSOLUTE_PATH_MARKER = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\|\\|/)")
 
 
 def create_app(runner: JobRunner, client: Any | None = None) -> web.Application:
@@ -122,8 +121,9 @@ def _read_job(runner: JobRunner, job_id: str) -> Job | None:
 
 def _public_error(error: str) -> str:
     normalized = " ".join(error.split())
-    redacted = _INTERNAL_PATH_PATTERN.sub("<internal-path>", normalized)
-    return redacted[:_MAX_PUBLIC_ERROR_LENGTH] or "job failed"
+    if _ABSOLUTE_PATH_MARKER.search(normalized):
+        return _PUBLIC_ERROR_FALLBACK
+    return normalized[:_MAX_PUBLIC_ERROR_LENGTH] or _PUBLIC_ERROR_FALLBACK
 
 
 def _add_completed_outputs(payload: dict[str, object], job: Job) -> None:

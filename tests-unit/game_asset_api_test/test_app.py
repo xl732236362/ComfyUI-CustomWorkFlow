@@ -130,13 +130,23 @@ async def test_job_status_exposes_completed_assets_in_frame_order(aiohttp_client
 
 
 @pytest.mark.asyncio
-async def test_failed_job_error_redacts_internal_paths(aiohttp_client, tmp_path):
+@pytest.mark.parametrize(
+    "error",
+    [
+        r"could not open E:\private\secret.png or /srv/private/secret.png",
+        r"could not open \\server\share\private.png",
+        r"could not open \Windows\private.png",
+        r"could not open C:\Program Files\private.png",
+        "could not open /srv/private files/secret.png",
+    ],
+)
+async def test_failed_job_error_with_path_marker_is_generic(aiohttp_client, tmp_path, error):
     runner = _FakeRunner(tmp_path)
     job = runner.enqueue(_request())
     runner.store.transition(
         job.id,
         JobStatus.FAILED,
-        error="could not open E:\\private\\secret.png or /srv/private/secret.png",
+        error=error,
     )
     client = await aiohttp_client(create_app(runner))
 
@@ -144,9 +154,7 @@ async def test_failed_job_error_redacts_internal_paths(aiohttp_client, tmp_path)
     payload = await response.json()
 
     assert response.status == 200
-    assert payload["error"] == "could not open <internal-path> or <internal-path>"
-    assert "E:" not in payload["error"]
-    assert "secret.png" not in payload["error"]
+    assert payload["error"] == "generation failed due to an internal error"
 
 
 @pytest.mark.asyncio
