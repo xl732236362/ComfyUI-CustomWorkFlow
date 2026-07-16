@@ -141,7 +141,7 @@
           0
         ],
         "alpha": [
-          "13",
+          "17",
           0
         ]
       }
@@ -167,6 +167,15 @@
           0
         ],
         "filename_prefix": "game_assets/example-job/wan_frames"
+      }
+    },
+    "17": {
+      "class_type": "InvertMask",
+      "inputs": {
+        "mask": [
+          "13",
+          0
+        ]
       }
     }
   }

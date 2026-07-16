@@ -38,7 +38,12 @@ def test_character_workflow_applies_pixel_lora_and_saves_rgb_and_alpha_images():
         },
     }
     assert graph["9"]["class_type"] == "RemoveBackground"
+    assert graph["13"] == {
+        "class_type": "InvertMask",
+        "inputs": {"mask": ["9", 0]},
+    }
     assert graph["10"]["class_type"] == "JoinImageWithAlpha"
+    assert graph["10"]["inputs"]["alpha"] == ["13", 0]
     assert graph["11"]["class_type"] == "SaveImage"
     assert graph["12"]["class_type"] == "SaveImage"
 
@@ -56,6 +61,11 @@ def test_action_workflow_uses_reference_as_the_wan_start_image():
     assert graph["10"]["class_type"] == "Wan22ImageToVideoLatent"
     assert graph["10"]["inputs"]["length"] == 9
     assert graph["10"]["inputs"]["start_image"] == ["9", 0]
+    assert graph["17"] == {
+        "class_type": "InvertMask",
+        "inputs": {"mask": ["13", 0]},
+    }
+    assert graph["14"]["inputs"]["alpha"] == ["17", 0]
 
 
 def test_reference_input_path_is_controlled_by_the_job_id():

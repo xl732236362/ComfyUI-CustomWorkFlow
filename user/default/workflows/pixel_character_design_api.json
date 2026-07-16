@@ -117,7 +117,7 @@
           0
         ],
         "alpha": [
-          "9",
+          "13",
           0
         ]
       }
@@ -140,6 +140,15 @@
           0
         ],
         "filename_prefix": "game_assets/example-job/character"
+      }
+    },
+    "13": {
+      "class_type": "InvertMask",
+      "inputs": {
+        "mask": [
+          "9",
+          0
+        ]
       }
     }
   }

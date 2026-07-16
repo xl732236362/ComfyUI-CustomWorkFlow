@@ -77,7 +77,7 @@ def build_character_workflow(request: AssetRequest, job_id: str) -> Workflow:
         },
         "10": {
             "class_type": "JoinImageWithAlpha",
-            "inputs": {"image": ["7", 0], "alpha": ["9", 0]},
+            "inputs": {"image": ["7", 0], "alpha": ["13", 0]},
         },
         "11": {
             "class_type": "SaveImage",
@@ -92,6 +92,10 @@ def build_character_workflow(request: AssetRequest, job_id: str) -> Workflow:
                 "images": ["10", 0],
                 "filename_prefix": f"game_assets/{job_id}/character",
             },
+        },
+        "13": {
+            "class_type": "InvertMask",
+            "inputs": {"mask": ["9", 0]},
         },
     }
 
@@ -182,7 +186,7 @@ def build_action_workflow(
         },
         "14": {
             "class_type": "JoinImageWithAlpha",
-            "inputs": {"image": ["12", 0], "alpha": ["13", 0]},
+            "inputs": {"image": ["12", 0], "alpha": ["17", 0]},
         },
         "15": {
             "class_type": "ImageScale",
@@ -200,6 +204,10 @@ def build_action_workflow(
                 "images": ["15", 0],
                 "filename_prefix": f"game_assets/{job_id}/wan_frames",
             },
+        },
+        "17": {
+            "class_type": "InvertMask",
+            "inputs": {"mask": ["13", 0]},
         },
     }
 
