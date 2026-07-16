@@ -27,12 +27,16 @@ testing one pose sequence so changes remain attributable.
 
 ## Components
 
-Install these node repositories with shallow Git clones:
+Install these node repositories from pinned source archives served by the
+official GitHub API. Direct Git transport is unavailable on the current
+network, while the API archive endpoint is reachable:
 
-- `Fannovel16/comfyui_controlnet_aux` (Apache-2.0) supplies DWPose/OpenPose
-  preprocessors and pose-keypoint utilities.
-- `cubiq/ComfyUI_IPAdapter_plus` (GPL-3.0, maintenance mode) supplies the
-  established ComfyUI IP-Adapter nodes and example graphs.
+- `Fannovel16/comfyui_controlnet_aux` at commit
+  `e8b689a513c3e6b63edc44066560ca5919c0576e` (Apache-2.0) supplies
+  DWPose/OpenPose preprocessors and pose-keypoint utilities.
+- `cubiq/ComfyUI_IPAdapter_plus` at commit
+  `a0f451a5113cf9becb0847b92884cb10cbdec0ef` (GPL-3.0, maintenance mode)
+  supplies the established ComfyUI IP-Adapter nodes and example graphs.
 
 Download and SHA-256 verify these model files through the Hugging Face mirror
 with resumable transfers:
@@ -71,11 +75,14 @@ or replace the existing Wan workflow.
 
 ## Download And Validation
 
-The installer records the source URL, expected filename, byte count, SHA-256,
-and installation timestamp in a local deployment manifest. Every transfer uses
+The installer records the source URL, expected filename or source commit,
+byte count, SHA-256 where published, and installation timestamp in a local
+deployment manifest. Model transfers use
 `curl.exe --continue-at - --retry 10 --retry-all-errors`; a hash mismatch leaves
-the partial file unpublished. The Hugging Face mirror URL is preferred and the
-upstream Hugging Face URL is retained as a documented fallback.
+the partial file unpublished. Node archives use the official GitHub API and are
+installed only after their top-level source layout is validated. The Hugging
+Face mirror URL is preferred and the upstream Hugging Face URL is retained as
+a documented fallback.
 
 After dependency installation, restart ComfyUI once and validate the ControlNet,
 IP-Adapter, clip-vision, and pose nodes through `/object_info`. Run a low-cost
