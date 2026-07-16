@@ -1,0 +1,242 @@
+from pathlib import Path
+import runpy
+import subprocess
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+
+from game_asset_api.app import create_app
+from game_asset_api.contracts import AssetRequest, parse_asset_request
+from game_asset_api.jobs import JobStatus, JobStore
+
+
+class _FakeRunner:
+    def __init__(self, project_root: Path) -> None:
+        self.jobs_root = project_root / "output" / "game_assets"
+        self.store = JobStore(self.jobs_root)
+        self.start_calls = 0
+        self.stop_calls = 0
+
+    def start(self) -> None:
+        self.start_calls += 1
+
+    async def stop(self) -> None:
+        self.stop_calls += 1
+
+    def enqueue(self, request: AssetRequest):
+        return self.store.create(request)
+
+
+class _FakeClient:
+    def __init__(self) -> None:
+        self.close_calls = 0
+
+    async def close(self) -> None:
+        self.close_calls += 1
+
+
+def _request() -> AssetRequest:
+    return parse_asset_request(
+        {"character_prompt": "armored knight", "action_prompt": "walk"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_post_asset_request_queues_valid_request_and_rejects_invalid_camera(
+    aiohttp_client, tmp_path
+):
+    runner = _FakeRunner(tmp_path)
+    client = await aiohttp_client(create_app(runner))
+
+    created = await client.post(
+        "/v1/game-assets",
+        json={"character_prompt": "armored knight", "action_prompt": "walk"},
+    )
+    rejected = await client.post(
+        "/v1/game-assets",
+        json={
+            "character_prompt": "armored knight",
+            "action_prompt": "walk",
+            "camera": "custom",
+        },
+    )
+    malformed = await client.post(
+        "/v1/game-assets", data="{", headers={"Content-Type": "application/json"}
+    )
+
+    created_payload = await created.json()
+    assert created.status == 202
+    assert created_payload["status"] == "queued"
+    assert runner.store.read(created_payload["job_id"]).status is JobStatus.QUEUED
+    assert rejected.status == 400
+    assert await rejected.json() == {"error": "camera_prompt is required when camera is custom"}
+    assert malformed.status == 400
+    assert "error" in await malformed.json()
+
+
+@pytest.mark.asyncio
+async def test_job_status_exposes_completed_assets_in_frame_order(aiohttp_client, tmp_path):
+    runner = _FakeRunner(tmp_path)
+    job = runner.enqueue(_request())
+    for status in (
+        JobStatus.GENERATING_CHARACTER,
+        JobStatus.GENERATING_ACTION,
+        JobStatus.POSTPROCESSING,
+    ):
+        runner.store.transition(job.id, status)
+    runner.store.transition(
+        job.id,
+        JobStatus.COMPLETED,
+        outputs={
+            "character": f"/assets/{job.id}/character.png",
+            "frame_010": f"/assets/{job.id}/frames/010.png",
+            "frame_002": f"/assets/{job.id}/frames/002.png",
+            "spritesheet": f"/assets/{job.id}/spritesheet.png",
+            "metadata": f"/assets/{job.id}/metadata.json",
+        },
+    )
+    client = await aiohttp_client(create_app(runner))
+
+    completed = await client.get(f"/v1/jobs/{job.id}")
+    malformed = await client.get("/v1/jobs/not-a-uuid")
+    unknown = await client.get(f"/v1/jobs/{uuid4()}")
+
+    assert completed.status == 200
+    assert await completed.json() == {
+        "job_id": job.id,
+        "status": "completed",
+        "character_design": f"/assets/{job.id}/character.png",
+        "frames": [
+            f"/assets/{job.id}/frames/002.png",
+            f"/assets/{job.id}/frames/010.png",
+        ],
+        "spritesheet": f"/assets/{job.id}/spritesheet.png",
+        "metadata": f"/assets/{job.id}/metadata.json",
+    }
+    assert malformed.status == 404
+    assert unknown.status == 404
+
+
+@pytest.mark.asyncio
+async def test_assets_are_scoped_to_the_requested_job_directory(aiohttp_client, tmp_path):
+    runner = _FakeRunner(tmp_path)
+    job = runner.enqueue(_request())
+    sibling = runner.enqueue(_request())
+    asset = runner.jobs_root / job.id / "frames" / "000.png"
+    asset.parent.mkdir()
+    asset.write_bytes(b"PNG")
+    sibling_asset = runner.jobs_root / sibling.id / "private.png"
+    sibling_asset.write_bytes(b"private")
+    client = await aiohttp_client(create_app(runner))
+
+    served = await client.get(f"/assets/{job.id}/frames/000.png")
+    traversal = await client.get(f"/assets/{job.id}/%2E%2E%2F{sibling.id}/private.png")
+    backslash = await client.get(f"/assets/{job.id}/frames%5C000.png")
+    drive_path = await client.get(f"/assets/{job.id}/C%3Asecret.png")
+
+    assert served.status == 200
+    assert await served.read() == b"PNG"
+    assert traversal.status == 404
+    assert backslash.status == 404
+    assert drive_path.status == 404
+
+
+@pytest.mark.asyncio
+async def test_assets_reject_a_symlinked_job_directory(aiohttp_client, tmp_path):
+    runner = _FakeRunner(tmp_path)
+    job = runner.enqueue(_request())
+    job_directory = runner.jobs_root / job.id
+    external_directory = tmp_path / "external" / job.id
+    external_directory.parent.mkdir()
+    job_directory.rename(external_directory)
+    (external_directory / "private.png").write_bytes(b"private")
+    junction = subprocess.run(
+        ["cmd.exe", "/d", "/c", "mklink", "/J", str(job_directory), str(external_directory)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if junction.returncode != 0:
+        pytest.skip("directory junctions are unavailable in this environment")
+    client = await aiohttp_client(create_app(runner))
+
+    response = await client.get(f"/assets/{job.id}/private.png")
+
+    assert response.status == 404
+
+
+@pytest.mark.asyncio
+async def test_app_lifecycle_starts_and_stops_runner_once(aiohttp_client, tmp_path):
+    runner = _FakeRunner(tmp_path)
+    owned_client = _FakeClient()
+    client = await aiohttp_client(create_app(runner, owned_client))
+
+    assert runner.start_calls == 1
+    await client.close()
+    assert runner.stop_calls == 1
+    assert owned_client.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_app_cleanup_closes_owned_client_when_runner_stop_fails(aiohttp_client, tmp_path):
+    class FailingRunner(_FakeRunner):
+        async def stop(self) -> None:
+            await super().stop()
+            if self.stop_calls == 1:
+                raise RuntimeError("stop failed")
+
+    runner = FailingRunner(tmp_path)
+    owned_client = _FakeClient()
+    client = await aiohttp_client(create_app(runner, owned_client))
+
+    with pytest.raises(RuntimeError, match="stop failed"):
+        await client.close()
+
+    assert runner.stop_calls == 1
+    assert owned_client.close_calls == 1
+
+
+def test_main_constructs_local_api_with_environment_host_and_port(monkeypatch):
+    calls: dict[str, object] = {}
+
+    class FakeClient:
+        pass
+
+    class FakeRunner:
+        def __init__(self, project_root, client) -> None:
+            calls["project_root"] = project_root
+            calls["runner_client"] = client
+
+    def fake_create_app(runner, client):
+        calls["app_runner"] = runner
+        calls["app_client"] = client
+        return "app"
+
+    def fake_run_app(app, *, host, port):
+        calls["run"] = (app, host, port)
+
+    monkeypatch.setenv("GAME_ASSET_API_HOST", "0.0.0.0")
+    monkeypatch.setenv("GAME_ASSET_API_PORT", "9001")
+    with (
+        patch("game_asset_api.comfy_client.ComfyClient", FakeClient),
+        patch("game_asset_api.jobs.JobRunner", FakeRunner),
+        patch("game_asset_api.app.create_app", fake_create_app),
+        patch("aiohttp.web.run_app", fake_run_app),
+    ):
+        runpy.run_module("game_asset_api.__main__", run_name="__main__")
+
+    assert calls["project_root"] == Path(__file__).resolve().parents[2]
+    assert calls["runner_client"] is calls["app_client"]
+    assert calls["app_runner"] is not None
+    assert calls["run"] == ("app", "0.0.0.0", 9001)
+
+
+def test_main_rejects_invalid_port_before_starting_server(monkeypatch):
+    monkeypatch.setenv("GAME_ASSET_API_PORT", "not-a-port")
+
+    with patch("aiohttp.web.run_app") as run_app:
+        with pytest.raises(ValueError, match="GAME_ASSET_API_PORT must be an integer"):
+            runpy.run_module("game_asset_api.__main__", run_name="__main__")
+
+    run_app.assert_not_called()
