@@ -249,8 +249,49 @@ class _FakeComfyClient:
 
 
 @pytest.mark.asyncio
+async def test_job_runner_uses_project_root_for_comfy_and_asset_paths(tmp_path):
+    source_root = tmp_path / "output" / "game_assets" / "source"
+    _write_png(source_root / "reference_rgb.png", (255, 0, 0, 255))
+    _write_png(source_root / "character.png", (0, 255, 0, 128))
+    _write_png(source_root / "frame-000.png", (0, 0, 255, 255))
+    _write_png(source_root / "frame-001.png", (255, 255, 0, 255))
+    client = _FakeComfyClient(
+        _history(
+            {
+                "11": [{"filename": "reference_rgb.png", "subfolder": "game_assets/source", "type": "output"}],
+                "12": [{"filename": "character.png", "subfolder": "game_assets/source", "type": "output"}],
+            }
+        ),
+        _history(
+            {
+                "16": [
+                    {"filename": "frame-001.png", "subfolder": "game_assets/source", "type": "output"},
+                    {"filename": "frame-000.png", "subfolder": "game_assets/source", "type": "output"},
+                ]
+            }
+        ),
+    )
+    runner = JobRunner(project_root=tmp_path, client=client)
+    runner.start()
+    job = runner.enqueue(_request())
+    await runner.join()
+    await runner.stop()
+
+    asset_root = tmp_path / "output" / "game_assets" / job.id
+    assert json.loads((asset_root / "job.json").read_text(encoding="utf-8"))["status"] == "completed"
+    assert (asset_root / "character.png").is_file()
+    assert (asset_root / "spritesheet.png").is_file()
+    assert (asset_root / "metadata.json").is_file()
+    assert (asset_root / "frames" / "000.png").is_file()
+    assert (tmp_path / "input" / "game_assets" / job.id / "reference.png").is_file()
+    assert not (tmp_path / "output" / "output").exists()
+    assert not (tmp_path / "output" / "input").exists()
+
+
+@pytest.mark.asyncio
 async def test_job_runner_serializes_jobs_and_writes_relative_assets(tmp_path):
-    root = tmp_path / "jobs"
+    project_root = tmp_path
+    jobs_root = project_root / "output" / "game_assets"
     output_root = tmp_path / "output" / "game_assets" / "source"
     _write_png(output_root / "reference_rgb.png", (255, 0, 0, 255))
     _write_png(output_root / "character.png", (0, 255, 0, 128))
@@ -279,7 +320,7 @@ async def test_job_runner_serializes_jobs_and_writes_relative_assets(tmp_path):
         }
     )
     client = _FakeComfyClient(character_history, action_history)
-    runner = JobRunner(root, client)
+    runner = JobRunner(project_root, client)
     runner.start()
     first = runner.enqueue(_request())
     second = runner.enqueue(_request(character_prompt="mage"))
@@ -291,17 +332,22 @@ async def test_job_runner_serializes_jobs_and_writes_relative_assets(tmp_path):
     assert runner.store.read(second.id).status is JobStatus.COMPLETED
     assert client.max_active_waits == 1
     assert (tmp_path / "input" / "game_assets" / first.id / "reference.png").is_file()
-    frames = sorted((root / first.id / "frames").glob("*.png"))
+    frames = sorted((jobs_root / first.id / "frames").glob("*.png"))
     assert [frame.name for frame in frames] == ["000.png", "001.png"]
     with Image.open(frames[0]) as first_frame:
         assert first_frame.getpixel((0, 0)) == source_colors[0]
     with Image.open(frames[1]) as second_frame:
         assert second_frame.getpixel((0, 0)) == source_colors[4]
-    for path in (root / first.id / "character.png", root / first.id / "spritesheet.png"):
+    for path in (
+        jobs_root / first.id / "character.png",
+        jobs_root / first.id / "spritesheet.png",
+    ):
         with Image.open(path) as image:
             assert image.mode == "RGBA"
 
-    metadata = json.loads((root / first.id / "metadata.json").read_text(encoding="utf-8"))
+    metadata = json.loads(
+        (jobs_root / first.id / "metadata.json").read_text(encoding="utf-8")
+    )
     assert metadata["source_frame_count"] == 5
     assert metadata["source_frame_indices"] == [0, 4]
     assert metadata["output_frames"] == ["000.png", "001.png"]
@@ -312,7 +358,7 @@ async def test_job_runner_serializes_jobs_and_writes_relative_assets(tmp_path):
 
 @pytest.mark.asyncio
 async def test_job_runner_rejects_traversal_output_records_before_copying(tmp_path):
-    root = tmp_path / "jobs"
+    project_root = tmp_path
     character_history = _history(
         {
             "11": [{"filename": "../outside.png", "subfolder": "game_assets", "type": "output"}],
@@ -320,7 +366,7 @@ async def test_job_runner_rejects_traversal_output_records_before_copying(tmp_pa
         }
     )
     client = _FakeComfyClient(character_history, _history({"16": []}))
-    runner = JobRunner(root, client)
+    runner = JobRunner(project_root, client)
     runner.start()
     job = runner.enqueue(_request())
     await runner.join()

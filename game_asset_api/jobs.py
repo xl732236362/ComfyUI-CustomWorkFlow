@@ -167,12 +167,15 @@ class JobRunner:
 
     def __init__(
         self,
-        root: Path,
+        project_root: Path,
         client: ComfyPromptClient,
         poll_timeout_seconds: float = 1800,
     ) -> None:
-        self.root = Path(root)
-        self.store = JobStore(self.root)
+        self.project_root = Path(project_root)
+        self.jobs_root = self.project_root / "output" / "game_assets"
+        self.comfy_output_root = self.project_root / "output"
+        self.comfy_input_root = self.project_root / "input"
+        self.store = JobStore(self.jobs_root)
         self.client = client
         self.poll_timeout_seconds = poll_timeout_seconds
         self._queue: asyncio.Queue[str | None] = asyncio.Queue()
@@ -237,7 +240,7 @@ class JobRunner:
 
             job = self.store.transition(job.id, JobStatus.POSTPROCESSING)
             copied_paths = copy_selected_frames(
-                source_paths, selected_indices, self.root / job.id / "frames"
+                source_paths, selected_indices, self.jobs_root / job.id / "frames"
             )
             sprite_path, columns, rows = self._write_sprite_sheet(copied_paths, job.id)
             metadata_path = self._write_metadata(
@@ -260,20 +263,22 @@ class JobRunner:
     def _copy_character_outputs(
         self, job: Job, history: Mapping[str, object]
     ) -> None:
-        output_root = self.root.parent / "output"
-        rgb_path = _resolve_output_image(output_root, image_records(history, "11")[0])
-        alpha_path = _resolve_output_image(output_root, image_records(history, "12")[0])
-        reference_path = self.root.parent / "input" / reference_input_path(job.id)
-        character_path = self.root / job.id / "character.png"
+        rgb_path = _resolve_output_image(
+            self.comfy_output_root, image_records(history, "11")[0]
+        )
+        alpha_path = _resolve_output_image(
+            self.comfy_output_root, image_records(history, "12")[0]
+        )
+        reference_path = self.comfy_input_root / reference_input_path(job.id)
+        character_path = self.jobs_root / job.id / "character.png"
         reference_path.parent.mkdir(parents=True, exist_ok=True)
         character_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(rgb_path, reference_path)
         shutil.copyfile(alpha_path, character_path)
 
     def _source_paths(self, history: Mapping[str, object]) -> list[Path]:
-        output_root = self.root.parent / "output"
         paths = [
-            _resolve_output_image(output_root, record)
+            _resolve_output_image(self.comfy_output_root, record)
             for record in image_records(history, "16")
         ]
         return sorted(paths, key=lambda path: path.as_posix())
@@ -285,7 +290,7 @@ class JobRunner:
         for frame_path in copied_paths:
             with Image.open(frame_path) as frame:
                 frames.append(frame.convert("RGBA").copy())
-        return write_sprite_sheet(frames, self.root / job_id / "spritesheet.png")
+        return write_sprite_sheet(frames, self.jobs_root / job_id / "spritesheet.png")
 
     def _write_metadata(
         self,
@@ -297,7 +302,7 @@ class JobRunner:
         columns: int,
         rows: int,
     ) -> Path:
-        metadata_path = self.root / job.id / "metadata.json"
+        metadata_path = self.jobs_root / job.id / "metadata.json"
         metadata = {
             "request": asdict(job.request),
             "prompts": {
