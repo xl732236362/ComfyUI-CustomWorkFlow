@@ -96,6 +96,19 @@ def test_optional_values_are_normalized_and_preserved():
     assert isinstance(request.seed, int)
 
 
+def test_string_seed_is_coerced_to_an_integer():
+    request = parse_asset_request(
+        {
+            "character_prompt": "knight",
+            "action_prompt": "run",
+            "seed": "42",
+        }
+    )
+
+    assert request.seed == 42
+    assert isinstance(request.seed, int)
+
+
 def test_side_camera_character_prompt_uses_requested_character_and_pixel_style():
     request = parse_asset_request(
         {

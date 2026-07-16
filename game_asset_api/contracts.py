@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import cast
 
 
 CAMERAS = {"side", "front", "top_down", "three_quarter", "custom"}
@@ -57,13 +56,14 @@ def parse_asset_request(data: Mapping[str, object]) -> AssetRequest:
     ):
         raise RequestError("sprite_size must be one of 64, 96, 128, 256")
 
+    seed = data.get("seed")
     return AssetRequest(
         character_prompt=character_prompt,
         action_prompt=action_prompt,
         frame_count=frame_count,
         camera=camera,
         camera_prompt=camera_prompt,
-        seed=cast(int | None, data.get("seed")),
+        seed=int(seed) if seed is not None else None,
         sprite_size=sprite_size,
     )
 
