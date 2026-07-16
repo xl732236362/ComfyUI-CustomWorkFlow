@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import json
+import mimetypes
+import os
 from pathlib import Path, PureWindowsPath
 import re
 import stat
@@ -17,7 +21,15 @@ from game_asset_api.jobs import Job, JobRunner, JobStatus
 
 _MAX_PUBLIC_ERROR_LENGTH = 500
 _PUBLIC_ERROR_FALLBACK = "generation failed due to an internal error"
-_ABSOLUTE_PATH_MARKER = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\|\\|/)")
+_ABSOLUTE_PATH_MARKER = re.compile(
+    r"(?:"
+    r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]"
+    r"|(?<![A-Za-z0-9])\\\\"
+    r"|(?<![A-Za-z0-9:])//"
+    r"|(?<![A-Za-z0-9\\/])[\\/](?!/)"
+    r")"
+)
+_ASSET_READ_ATTEMPTS = 3
 
 
 def create_app(runner: JobRunner, client: Any | None = None) -> web.Application:
@@ -76,23 +88,13 @@ async def _get_asset(request: web.Request) -> web.StreamResponse:
     if _read_job(runner, job_id) is None:
         return _not_found()
 
-    job_root = Path(runner.jobs_root) / job_id
-    if _is_reparse_point(job_root) or _contains_reparse_point(job_root, relative_path):
+    jobs_root = Path(runner.jobs_root).absolute()
+    candidate = jobs_root / job_id / relative_path
+    body = _read_asset_bytes(jobs_root, candidate)
+    if body is None:
         return _not_found()
-    jobs_root = Path(runner.jobs_root).resolve()
-    job_root = job_root.resolve()
-    try:
-        job_root.relative_to(jobs_root)
-    except ValueError:
-        return _not_found()
-    candidate = (job_root / relative_path).resolve()
-    try:
-        candidate.relative_to(job_root)
-    except ValueError:
-        return _not_found()
-    if not candidate.is_file():
-        return _not_found()
-    return web.FileResponse(candidate)
+    content_type = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+    return web.Response(body=body, content_type=content_type)
 
 
 async def _start_runner(app: web.Application) -> None:
@@ -184,27 +186,229 @@ def _safe_relative_path(value: str) -> Path | None:
     return path
 
 
-def _contains_reparse_point(root: Path, relative_path: Path) -> bool:
-    candidate = root
-    for part in relative_path.parts:
-        candidate /= part
-        if _is_reparse_point(candidate):
-            return True
-    return False
+def _read_asset_bytes(jobs_root: Path, candidate: Path) -> bytes | None:
+    with _pinned_jobs_root_final_path(jobs_root) as jobs_root_final_path:
+        if jobs_root_final_path is None:
+            return None
+        for _ in range(_ASSET_READ_ATTEMPTS):
+            before = _asset_component_stats(jobs_root, candidate)
+            if before is None or not _is_regular_file_stat(before[-1]):
+                continue
+            try:
+                with candidate.open("rb") as asset_file:
+                    opened = os.fstat(asset_file.fileno())
+                    after = _asset_component_stats(jobs_root, candidate)
+                    if (
+                        after is not None
+                        and _same_regular_file(before[-1], opened, after[-1])
+                        and _opened_file_is_within_jobs_root(
+                            asset_file, jobs_root_final_path
+                        )
+                    ):
+                        return asset_file.read()
+            except OSError:
+                continue
+    return None
 
 
-def _is_reparse_point(path: Path) -> bool:
-    if path.is_symlink():
-        return True
-    is_junction = getattr(path, "is_junction", None)
-    if callable(is_junction) and is_junction():
-        return True
+def _asset_component_stats(jobs_root: Path, candidate: Path) -> list[os.stat_result] | None:
     try:
-        attributes = getattr(path.lstat(), "st_file_attributes", 0)
+        relative_path = candidate.relative_to(jobs_root)
+    except ValueError:
+        return None
+    components = [jobs_root]
+    current = jobs_root
+    for part in relative_path.parts:
+        current /= part
+        components.append(current)
+    try:
+        stats = [component.lstat() for component in components]
     except OSError:
-        return False
+        return None
+    if any(_is_reparse_stat(path_stat) for path_stat in stats):
+        return None
+    return stats
+
+
+def _is_reparse_stat(path_stat: os.stat_result) -> bool:
     reparse_point = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    return bool(reparse_point and attributes & reparse_point)
+    attributes = getattr(path_stat, "st_file_attributes", 0)
+    return stat.S_ISLNK(path_stat.st_mode) or bool(reparse_point and attributes & reparse_point)
+
+
+def _is_regular_file_stat(path_stat: os.stat_result) -> bool:
+    return stat.S_ISREG(path_stat.st_mode)
+
+
+def _same_regular_file(*stats: os.stat_result) -> bool:
+    if not all(_is_regular_file_stat(path_stat) for path_stat in stats):
+        return False
+    first = stats[0]
+    for path_stat in stats[1:]:
+        for attribute in ("st_dev", "st_ino"):
+            first_value = getattr(first, attribute, None)
+            other_value = getattr(path_stat, attribute, None)
+            if first_value is not None and other_value is not None and first_value != other_value:
+                return False
+    return True
+
+
+def _opened_file_is_within_jobs_root(asset_file: Any, jobs_root_final_path: Path) -> bool:
+    final_path = _final_handle_path(asset_file)
+    if final_path is None:
+        return False
+    try:
+        final_path.relative_to(jobs_root_final_path)
+    except ValueError:
+        return False
+    return True
+
+
+def _final_handle_path(asset_file: Any) -> Path | None:
+    if os.name == "nt":
+        try:
+            import msvcrt
+
+            handle = msvcrt.get_osfhandle(asset_file.fileno())
+        except (ImportError, OSError):
+            return None
+        return _windows_final_path_from_handle(handle)
+    return _posix_final_path_from_fd(asset_file.fileno())
+
+
+@contextmanager
+def _pinned_jobs_root_final_path(jobs_root: Path) -> Iterator[Path | None]:
+    if os.name == "nt":
+        handle = _open_windows_directory(jobs_root)
+        if handle is None:
+            yield None
+            return
+        try:
+            if _windows_handle_is_reparse_point(handle):
+                yield None
+            else:
+                yield _windows_final_path_from_handle(handle)
+        finally:
+            _close_windows_handle(handle)
+        return
+
+    directory_flag = getattr(os, "O_DIRECTORY", None)
+    no_follow_flag = getattr(os, "O_NOFOLLOW", None)
+    if directory_flag is None or no_follow_flag is None:
+        yield None
+        return
+    flags = os.O_RDONLY | directory_flag | no_follow_flag
+    try:
+        descriptor = os.open(jobs_root, flags)
+    except OSError:
+        yield None
+        return
+    try:
+        yield _posix_final_path_from_fd(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _posix_final_path_from_fd(descriptor: int) -> Path | None:
+    try:
+        final_path = os.readlink(Path("/proc/self/fd") / str(descriptor))
+    except OSError:
+        return None
+    if not os.path.isabs(final_path):
+        return None
+    return Path(os.path.normpath(final_path))
+
+
+def _open_windows_directory(path: Path) -> int | None:
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateFileW.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        handle = kernel32.CreateFileW(
+            str(path),
+            0x0080,
+            0x00000001 | 0x00000002,
+            None,
+            3,
+            0x02000000 | 0x00200000,
+            None,
+        )
+    except AttributeError:
+        return None
+    if handle in (None, ctypes.c_void_p(-1).value):
+        return None
+    return int(handle)
+
+
+def _close_windows_handle(handle: int) -> None:
+    try:
+        import ctypes
+
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+    except AttributeError:
+        pass
+
+
+def _windows_handle_is_reparse_point(handle: int) -> bool:
+    try:
+        import ctypes
+
+        class FileAttributeTagInfo(ctypes.Structure):
+            _fields_ = [
+                ("file_attributes", ctypes.c_uint32),
+                ("reparse_tag", ctypes.c_uint32),
+            ]
+
+        info = FileAttributeTagInfo()
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetFileInformationByHandleEx.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+        ]
+        kernel32.GetFileInformationByHandleEx.restype = ctypes.c_int
+        if not kernel32.GetFileInformationByHandleEx(
+            ctypes.c_void_p(handle),
+            9,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        ):
+            return True
+    except AttributeError:
+        return True
+    return bool(info.file_attributes & 0x00000400)
+
+
+def _windows_final_path_from_handle(handle: int) -> Path | None:
+    try:
+        import ctypes
+
+        buffer_size = 32_768
+        buffer = ctypes.create_unicode_buffer(buffer_size)
+        result = ctypes.windll.kernel32.GetFinalPathNameByHandleW(
+            ctypes.c_void_p(handle), buffer, buffer_size, 0
+        )
+    except AttributeError:
+        return None
+    if result == 0 or result >= buffer_size:
+        return None
+    final_path = buffer.value
+    if final_path.startswith("\\\\?\\UNC\\"):
+        final_path = "\\\\" + final_path[8:]
+    elif final_path.startswith("\\\\?\\"):
+        final_path = final_path[4:]
+    return Path(os.path.normpath(final_path))
 
 
 def _is_uuid(value: str) -> bool:

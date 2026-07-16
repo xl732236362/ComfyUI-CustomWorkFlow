@@ -1,11 +1,13 @@
 from pathlib import Path
 import runpy
 import subprocess
+from contextlib import contextmanager
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 
+import game_asset_api.app as app_module
 from game_asset_api.app import create_app
 from game_asset_api.contracts import AssetRequest, parse_asset_request
 from game_asset_api.jobs import JobStatus, JobStore
@@ -138,6 +140,8 @@ async def test_job_status_exposes_completed_assets_in_frame_order(aiohttp_client
         r"could not open \Windows\private.png",
         r"could not open C:\Program Files\private.png",
         "could not open /srv/private files/secret.png",
+        "could not open path:/srv/private/secret.png",
+        r"could not open path:\Windows\private.txt",
     ],
 )
 async def test_failed_job_error_with_path_marker_is_generic(aiohttp_client, tmp_path, error):
@@ -155,6 +159,30 @@ async def test_failed_job_error_with_path_marker_is_generic(aiohttp_client, tmp_
 
     assert response.status == 200
     assert payload["error"] == "generation failed due to an internal error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (" frame 2/8 failed ", "frame 2/8 failed"),
+        (r"profile\name is invalid", r"profile\name is invalid"),
+        ("https://public.example failed", "https://public.example failed"),
+    ],
+)
+async def test_failed_job_error_without_absolute_path_marker_is_preserved(
+    aiohttp_client, tmp_path, error, expected
+):
+    runner = _FakeRunner(tmp_path)
+    job = runner.enqueue(_request())
+    runner.store.transition(job.id, JobStatus.FAILED, error=error)
+    client = await aiohttp_client(create_app(runner))
+
+    response = await client.get(f"/v1/jobs/{job.id}")
+    payload = await response.json()
+
+    assert response.status == 200
+    assert payload["error"] == expected
 
 
 @pytest.mark.asyncio
@@ -182,6 +210,136 @@ async def test_assets_are_scoped_to_the_requested_job_directory(aiohttp_client, 
 
 
 @pytest.mark.asyncio
+async def test_asset_read_rejects_a_directory_swapped_after_precheck(
+    aiohttp_client, monkeypatch, tmp_path
+):
+    runner = _FakeRunner(tmp_path)
+    job = runner.enqueue(_request())
+    frames_directory = runner.jobs_root / job.id / "frames"
+    frames_directory.mkdir()
+    asset = frames_directory / "000.png"
+    asset.write_bytes(b"safe")
+    external_directory = tmp_path / "external"
+    external_directory.mkdir()
+    (external_directory / "000.png").write_bytes(b"external")
+    displaced_directory = tmp_path / "displaced-frames"
+    original_component_stats = getattr(app_module, "_asset_component_stats", None)
+    swapped = False
+
+    def swap_after_precheck(root, candidate):
+        nonlocal swapped
+        stats = original_component_stats(root, candidate)
+        if stats is not None and not swapped:
+            swapped = True
+            frames_directory.rename(displaced_directory)
+            _create_directory_junction(frames_directory, external_directory)
+        return stats
+
+    monkeypatch.setattr(
+        app_module, "_asset_component_stats", swap_after_precheck, raising=False
+    )
+    client = await aiohttp_client(create_app(runner))
+
+    response = await client.get(f"/assets/{job.id}/frames/000.png")
+    body = await response.read()
+
+    assert swapped
+    assert response.status == 404
+    assert b"external" not in body
+
+
+@pytest.mark.asyncio
+async def test_asset_read_rejects_an_open_handle_outside_jobs_root(
+    aiohttp_client, monkeypatch, tmp_path
+):
+    runner = _FakeRunner(tmp_path)
+    job = runner.enqueue(_request())
+    asset = runner.jobs_root / job.id / "frames" / "000.png"
+    asset.parent.mkdir()
+    asset.write_bytes(b"safe")
+    external_path = tmp_path / "external" / "000.png"
+    external_path.parent.mkdir()
+    external_path.write_bytes(b"external")
+    monkeypatch.setattr(
+        app_module,
+        "_final_handle_path",
+        lambda asset_file: external_path,
+        raising=False,
+    )
+    client = await aiohttp_client(create_app(runner))
+
+    response = await client.get(f"/assets/{job.id}/frames/000.png")
+    body = await response.read()
+
+    assert response.status == 404
+    assert b"external" not in body
+
+
+@pytest.mark.asyncio
+async def test_asset_read_rejects_a_handle_outside_the_pinned_jobs_root(
+    aiohttp_client, monkeypatch, tmp_path
+):
+    runner = _FakeRunner(tmp_path)
+    job = runner.enqueue(_request())
+    asset = runner.jobs_root / job.id / "frames" / "000.png"
+    asset.parent.mkdir()
+    asset.write_bytes(b"safe")
+    external_root = tmp_path / "external"
+    external_root.mkdir()
+
+    @contextmanager
+    def outside_jobs_root(jobs_root):
+        yield external_root
+
+    monkeypatch.setattr(
+        app_module,
+        "_pinned_jobs_root_final_path",
+        outside_jobs_root,
+        raising=False,
+    )
+    client = await aiohttp_client(create_app(runner))
+
+    response = await client.get(f"/assets/{job.id}/frames/000.png")
+
+    assert response.status == 404
+
+
+@pytest.mark.asyncio
+async def test_asset_read_rejects_a_junctioned_jobs_root_before_component_checks(
+    aiohttp_client, monkeypatch, tmp_path
+):
+    runner = _FakeRunner(tmp_path)
+    job = runner.enqueue(_request())
+    jobs_root = runner.jobs_root
+    safe_root = tmp_path / "safe-root"
+    jobs_root.rename(safe_root)
+    external_root = tmp_path / "external-root"
+    external_job_directory = external_root / job.id
+    external_job_directory.mkdir(parents=True)
+    (external_job_directory / "job.json").write_bytes(
+        (safe_root / job.id / "job.json").read_bytes()
+    )
+    external_asset = external_job_directory / "frames" / "000.png"
+    external_asset.parent.mkdir()
+    external_asset.write_bytes(b"external")
+    _create_directory_junction(jobs_root, external_root)
+    original_component_stats = app_module._asset_component_stats
+
+    def external_component_stats(root, candidate):
+        relative_path = candidate.relative_to(root)
+        return original_component_stats(external_root, external_root / relative_path)
+
+    monkeypatch.setattr(app_module, "_asset_component_stats", external_component_stats)
+    client = await aiohttp_client(create_app(runner))
+
+    response = await client.get(f"/assets/{job.id}/frames/000.png")
+    body = await response.read()
+
+    assert response.status == 404
+    assert b"external" not in body
+
+
+@pytest.mark.asyncio
 async def test_assets_reject_a_junctioned_job_directory_with_lstat_fallback(
     aiohttp_client, monkeypatch, tmp_path
 ):
@@ -194,7 +352,7 @@ async def test_assets_reject_a_junctioned_job_directory_with_lstat_fallback(
     job_directory.rename(displaced_directory)
     (runner.jobs_root / sibling.id / "private.png").write_bytes(b"private")
     _create_directory_junction(job_directory, runner.jobs_root / sibling.id)
-    monkeypatch.setattr(Path, "is_junction", None)
+    monkeypatch.delattr(Path, "is_junction", raising=False)
     client = await aiohttp_client(create_app(runner))
 
     response = await client.get(f"/assets/{job.id}/private.png")
@@ -214,7 +372,7 @@ async def test_assets_reject_a_junctioned_candidate_with_lstat_fallback(
     _create_directory_junction(
         runner.jobs_root / job.id / "frames", target_directory
     )
-    monkeypatch.setattr(Path, "is_junction", None)
+    monkeypatch.delattr(Path, "is_junction", raising=False)
     client = await aiohttp_client(create_app(runner))
 
     response = await client.get(f"/assets/{job.id}/frames/private.png")
