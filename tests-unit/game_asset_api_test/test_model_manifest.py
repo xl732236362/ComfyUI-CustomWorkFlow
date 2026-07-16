@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import importlib.util
 
 import pytest
 
@@ -24,6 +25,31 @@ def test_manifest_contains_verified_model_specs():
     assert (
         specs_by_filename["BiRefNet-general-epoch_244.safetensors"].size
         == 444_473_596
+    )
+    assert specs_by_filename["OpenPoseXL2.safetensors"] == ModelSpec(
+        filename="OpenPoseXL2.safetensors",
+        relative_dir="controlnet",
+        url="https://hf-mirror.com/thibaud/controlnet-openpose-sdxl-1.0/resolve/main/OpenPoseXL2.safetensors",
+        size=5_004_167_829,
+        sha256="5a4b928cb1e93748217900cb66d4135bf70d932d2924232f925910fad9e43a92",
+    )
+    assert specs_by_filename[
+        "ip-adapter-plus_sdxl_vit-h.safetensors"
+    ] == ModelSpec(
+        filename="ip-adapter-plus_sdxl_vit-h.safetensors",
+        relative_dir="ipadapter",
+        url="https://hf-mirror.com/h94/IP-Adapter/resolve/main/sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors",
+        size=847_517_512,
+        sha256="3f5062b8400c94b7159665b21ba5c62acdcd7682262743d7f2aefedef00e6581",
+    )
+    assert specs_by_filename[
+        "CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors"
+    ] == ModelSpec(
+        filename="CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors",
+        relative_dir="clip_vision",
+        url="https://hf-mirror.com/h94/IP-Adapter/resolve/main/sdxl_models/image_encoder/model.safetensors",
+        size=3_689_912_664,
+        sha256="657723e09f46a7c3957df651601029f66b1748afb12b419816330f16ed45d64d",
     )
 
 
@@ -184,3 +210,20 @@ def test_installer_script_imports_manifest_when_launched_by_path():
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_installer_accepts_an_explicit_deployment_root(tmp_path, monkeypatch):
+    project_root = Path(__file__).resolve().parents[2]
+    script = project_root / "scripts" / "install_game_asset_models.py"
+    spec = importlib.util.spec_from_file_location("install_game_asset_models", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    calls = []
+
+    monkeypatch.setattr(module, "MODEL_SPECS", ("model-spec",))
+    monkeypatch.setattr(module, "install", lambda model, root: calls.append((model, root)))
+
+    module.main(["--root", str(tmp_path)])
+
+    assert calls == [("model-spec", tmp_path)]

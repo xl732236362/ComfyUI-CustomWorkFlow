@@ -50,6 +50,27 @@ MODEL_SPECS = (
         size=444_473_596,
         sha256="9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154",
     ),
+    ModelSpec(
+        filename="OpenPoseXL2.safetensors",
+        relative_dir="controlnet",
+        url="https://hf-mirror.com/thibaud/controlnet-openpose-sdxl-1.0/resolve/main/OpenPoseXL2.safetensors",
+        size=5_004_167_829,
+        sha256="5a4b928cb1e93748217900cb66d4135bf70d932d2924232f925910fad9e43a92",
+    ),
+    ModelSpec(
+        filename="ip-adapter-plus_sdxl_vit-h.safetensors",
+        relative_dir="ipadapter",
+        url="https://hf-mirror.com/h94/IP-Adapter/resolve/main/sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors",
+        size=847_517_512,
+        sha256="3f5062b8400c94b7159665b21ba5c62acdcd7682262743d7f2aefedef00e6581",
+    ),
+    ModelSpec(
+        filename="CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors",
+        relative_dir="clip_vision",
+        url="https://hf-mirror.com/h94/IP-Adapter/resolve/main/sdxl_models/image_encoder/model.safetensors",
+        size=3_689_912_664,
+        sha256="657723e09f46a7c3957df651601029f66b1748afb12b419816330f16ed45d64d",
+    ),
 )
 
 
