@@ -9,6 +9,7 @@ import sys
 
 import pytest
 
+import game_asset_api.model_manifest as model_manifest
 from game_asset_api.model_manifest import MODEL_SPECS, ModelSpec, install, verify_file
 
 
@@ -55,6 +56,110 @@ def test_install_returns_an_already_verified_destination(tmp_path):
     destination.write_bytes(payload)
 
     assert install(spec, tmp_path) == destination
+
+
+def _spec_for_payload(payload: bytes) -> ModelSpec:
+    return ModelSpec(
+        "model.safetensors",
+        "checkpoints",
+        "https://example.invalid/model",
+        len(payload),
+        sha256(payload).hexdigest(),
+    )
+
+
+def test_install_promotes_a_verified_complete_partial_without_invoking_curl(tmp_path, monkeypatch):
+    payload = b"complete partial"
+    spec = _spec_for_payload(payload)
+    destination = spec.destination(tmp_path)
+    partial = destination.with_name(f"{destination.name}.part")
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(payload)
+
+    def fail_if_curl_runs(*_args, **_kwargs):
+        pytest.fail("curl must not run when the partial file is already verified")
+
+    monkeypatch.setattr(model_manifest.subprocess, "run", fail_if_curl_runs)
+
+    assert install(spec, tmp_path) == destination
+    assert destination.read_bytes() == payload
+    assert not partial.exists()
+
+
+def test_install_restarts_an_invalid_complete_partial_before_curl(tmp_path, monkeypatch):
+    payload = b"replacement data"
+    spec = _spec_for_payload(payload)
+    destination = spec.destination(tmp_path)
+    partial = destination.with_name(f"{destination.name}.part")
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(b"x" * len(payload))
+    calls = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        if command == ["curl.exe", "--version"]:
+            return subprocess.CompletedProcess(command, 0, stdout="curl 8.0.0")
+
+        assert not partial.exists()
+        partial.write_bytes(payload)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(model_manifest.subprocess, "run", fake_run)
+
+    assert install(spec, tmp_path) == destination
+    assert destination.read_bytes() == payload
+    assert calls[0] == ["curl.exe", "--version"]
+    assert "--continue-at" in calls[1]
+
+
+@pytest.mark.parametrize(
+    ("version", "expects_retry_all_errors"),
+    [("7.71.0", True), ("7.70.0", False)],
+)
+def test_install_adds_retry_all_errors_only_for_supported_curl(tmp_path, monkeypatch, version, expects_retry_all_errors):
+    payload = b"downloaded data"
+    spec = _spec_for_payload(payload)
+    partial = spec.destination(tmp_path).with_name(f"{spec.filename}.part")
+    commands = []
+
+    def fake_run(command, **_kwargs):
+        commands.append(command)
+        if command == ["curl.exe", "--version"]:
+            return subprocess.CompletedProcess(command, 0, stdout=f"curl {version} test")
+
+        partial.parent.mkdir(parents=True, exist_ok=True)
+        partial.write_bytes(payload)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(model_manifest.subprocess, "run", fake_run)
+
+    install(spec, tmp_path)
+
+    assert commands[0] == ["curl.exe", "--version"]
+    assert ("--retry-all-errors" in commands[1]) is expects_retry_all_errors
+
+
+def test_install_omits_retry_all_errors_when_curl_version_cannot_be_parsed(tmp_path, monkeypatch):
+    payload = b"downloaded data"
+    spec = _spec_for_payload(payload)
+    partial = spec.destination(tmp_path).with_name(f"{spec.filename}.part")
+    commands = []
+
+    def fake_run(command, **_kwargs):
+        commands.append(command)
+        if command == ["curl.exe", "--version"]:
+            return subprocess.CompletedProcess(command, 0, stdout="unsupported curl build")
+
+        partial.parent.mkdir(parents=True, exist_ok=True)
+        partial.write_bytes(payload)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(model_manifest.subprocess, "run", fake_run)
+
+    install(spec, tmp_path)
+
+    assert commands[0] == ["curl.exe", "--version"]
+    assert "--retry-all-errors" not in commands[1]
 
 
 def test_installer_script_imports_manifest_when_launched_by_path():

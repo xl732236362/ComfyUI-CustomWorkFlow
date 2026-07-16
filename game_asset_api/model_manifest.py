@@ -7,10 +7,13 @@ from hashlib import sha256 as sha256_constructor
 from hmac import compare_digest
 from pathlib import Path
 import os
+import re
 import subprocess
 
 
 _HASH_CHUNK_SIZE = 1024 * 1024
+_RETRY_ALL_ERRORS_MINIMUM_VERSION = (7, 71, 0)
+_CURL_VERSION_PATTERN = re.compile(r"^curl (\d+)\.(\d+)\.(\d+)", re.MULTILINE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +65,23 @@ def verify_file(path: Path, size: int, sha256: str) -> bool:
     return compare_digest(digest.hexdigest(), sha256)
 
 
+def _curl_supports_retry_all_errors() -> bool:
+    try:
+        version = subprocess.run(
+            ["curl.exe", "--version"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+    match = _CURL_VERSION_PATTERN.search(version.stdout or "")
+    if match is None:
+        return False
+    return tuple(map(int, match.groups())) >= _RETRY_ALL_ERRORS_MINIMUM_VERSION
+
+
 def install(spec: ModelSpec, root: Path) -> Path:
     """Download *spec* to *root* and promote it only after verification."""
     destination = spec.destination(root)
@@ -70,22 +90,25 @@ def install(spec: ModelSpec, root: Path) -> Path:
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_name(f"{destination.name}.part")
-    subprocess.run(
-        [
-            "curl.exe",
-            "--fail",
-            "--location",
-            "--continue-at",
-            "-",
-            "--retry",
-            "10",
-            "--retry-all-errors",
-            "--output",
-            str(partial),
-            spec.url,
-        ],
-        check=True,
-    )
+    if verify_file(partial, spec.size, spec.sha256):
+        os.replace(partial, destination)
+        return destination
+    if partial.exists() and partial.stat().st_size >= spec.size:
+        partial.unlink()
+
+    command = [
+        "curl.exe",
+        "--fail",
+        "--location",
+        "--continue-at",
+        "-",
+        "--retry",
+        "10",
+    ]
+    if _curl_supports_retry_all_errors():
+        command.append("--retry-all-errors")
+    command.extend(["--output", str(partial), spec.url])
+    subprocess.run(command, check=True)
     if not verify_file(partial, spec.size, spec.sha256):
         raise RuntimeError(f"Downloaded model failed verification: {spec.filename}")
 
