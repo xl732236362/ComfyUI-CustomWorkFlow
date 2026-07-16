@@ -63,6 +63,14 @@ def test_job_store_rejects_transition_out_of_terminal_state(tmp_path):
         store.transition(job.id, JobStatus.POSTPROCESSING)
 
 
+def test_job_store_rejects_illegal_nonterminal_transition(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    job = store.create(_request())
+
+    with pytest.raises(ValueError, match="invalid job transition"):
+        store.transition(job.id, JobStatus.POSTPROCESSING)
+
+
 @pytest.mark.asyncio
 async def test_comfy_client_submits_prompt_and_reads_completed_history(aiohttp_client):
     submitted: list[dict[str, object]] = []
@@ -97,6 +105,26 @@ async def test_comfy_client_submits_prompt_and_reads_completed_history(aiohttp_c
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "payload"),
+    [(500, {}), (200, {}), (200, {"prompt_id": 42})],
+)
+async def test_comfy_client_submit_rejects_error_or_malformed_responses(
+    aiohttp_client, status, payload
+):
+    async def submit(request):
+        return web.json_response(payload, status=status)
+
+    app = web.Application()
+    app.router.add_post("/prompt", submit)
+    server = await aiohttp_client(app)
+    client = ComfyClient(base_url=str(server.make_url("")), session=server.session)
+
+    with pytest.raises(RuntimeError):
+        await client.submit({"1": {"class_type": "SaveImage"}})
+
+
+@pytest.mark.asyncio
 async def test_comfy_client_raises_for_execution_error(aiohttp_client):
     async def history(request):
         return web.json_response(
@@ -119,6 +147,68 @@ async def test_comfy_client_raises_for_execution_error(aiohttp_client):
         await client.wait_for_prompt("prompt-1")
 
     assert "\n" not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_comfy_client_times_out_incomplete_history_without_real_sleep(
+    aiohttp_client,
+):
+    class Clock:
+        now = 0.0
+
+        def __call__(self):
+            return self.now
+
+    clock = Clock()
+    polls = 0
+
+    async def history(request):
+        nonlocal polls
+        polls += 1
+        return web.json_response({})
+
+    async def advance_clock(delay):
+        clock.now += delay
+
+    app = web.Application()
+    app.router.add_get("/history/{prompt_id}", history)
+    server = await aiohttp_client(app)
+    client = ComfyClient(
+        base_url=str(server.make_url("")),
+        session=server.session,
+        poll_interval_seconds=0.5,
+        clock=clock,
+        sleep=advance_clock,
+    )
+
+    with pytest.raises(TimeoutError, match="timed out"):
+        await client.wait_for_prompt("prompt-1", timeout_seconds=1)
+
+    assert polls == 2
+
+
+@pytest.mark.asyncio
+async def test_comfy_client_times_out_a_hanging_history_request(aiohttp_client):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def history(request):
+        started.set()
+        await release.wait()
+        return web.json_response({})
+
+    app = web.Application()
+    app.router.add_get("/history/{prompt_id}", history)
+    server = await aiohttp_client(app)
+    client = ComfyClient(base_url=str(server.make_url("")), session=server.session)
+
+    try:
+        with pytest.raises(TimeoutError, match="timed out"):
+            await client.wait_for_prompt("prompt-1", timeout_seconds=0.01)
+    finally:
+        release.set()
+
+    assert started.is_set()
 
 
 def test_image_records_rejects_missing_or_malformed_images():

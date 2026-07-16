@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from urllib.parse import quote
 
 import aiohttp
@@ -20,10 +20,18 @@ class ComfyClient:
         self,
         base_url: str = "http://127.0.0.1:8188",
         session: aiohttp.ClientSession | None = None,
+        poll_interval_seconds: float = 2,
+        clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
+        if poll_interval_seconds <= 0:
+            raise ValueError("poll_interval_seconds must be positive")
         self.base_url = base_url.rstrip("/")
         self._session = session
         self._owns_session = session is None
+        self._poll_interval_seconds = poll_interval_seconds
+        self._clock = clock
+        self._sleep = sleep or asyncio.sleep
 
     async def close(self) -> None:
         """Close the session when this client created it."""
@@ -62,17 +70,24 @@ class ComfyClient:
         if timeout_seconds <= 0:
             raise TimeoutError("ComfyUI prompt timed out")
 
-        deadline = asyncio.get_running_loop().time() + timeout_seconds
+        clock = self._clock or asyncio.get_running_loop().time
+        deadline = clock() + timeout_seconds
         history_url = f"{self.base_url}/history/{quote(prompt_id, safe='')}"
         while True:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise TimeoutError("ComfyUI prompt timed out")
             try:
                 session = self._get_session()
-                async with session.get(history_url) as response:
+                request_timeout = aiohttp.ClientTimeout(total=remaining)
+                async with session.get(history_url, timeout=request_timeout) as response:
                     if not 200 <= response.status < 300:
                         raise RuntimeError(
                             f"ComfyUI history request failed with status {response.status}"
                         )
                     payload = await _json_object(response, "history response")
+            except TimeoutError as error:
+                raise TimeoutError("ComfyUI prompt timed out") from error
             except aiohttp.ClientError as error:
                 raise RuntimeError("ComfyUI history request failed") from error
 
@@ -84,10 +99,10 @@ class ComfyClient:
                 if "outputs" in entry:
                     return entry
 
-            remaining = deadline - asyncio.get_running_loop().time()
+            remaining = deadline - clock()
             if remaining <= 0:
                 raise TimeoutError("ComfyUI prompt timed out")
-            await asyncio.sleep(min(2, remaining))
+            await self._sleep(min(self._poll_interval_seconds, remaining))
 
     def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
