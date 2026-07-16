@@ -1,7 +1,10 @@
 __pycache__/
+/.superpowers/
 *.py[cod]
 /output/
 /input/
+/output/game_assets/
+/input/game_assets/
 !/input/example.png
 /models/
 /temp/

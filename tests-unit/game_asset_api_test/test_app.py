@@ -454,3 +454,13 @@ def test_main_rejects_invalid_port_before_starting_server(monkeypatch):
             runpy.run_module("game_asset_api.__main__", run_name="__main__")
 
     run_app.assert_not_called()
+
+
+def test_readme_documents_game_asset_api_runtime():
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert "POST /v1/game-assets" in readme
+    assert "GAME_ASSET_API_HOST" in readme
+    assert r"E:\ComfyUI\.venv\Scripts\python.exe -m game_asset_api" in readme

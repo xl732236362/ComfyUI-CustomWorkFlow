@@ -367,6 +367,43 @@ For models compatible with Iluvatar Extension for PyTorch. Here's a step-by-step
 | `--enable-manager-legacy-ui` | Use the legacy manager UI instead of the new UI (implies `--enable-manager`) |
 | `--disable-manager-ui` | Disable the manager UI and endpoints while keeping background features like security checks and scheduled installation completion (requires `--enable-manager`) |
 
+## Pixel Game Asset API
+
+The local Pixel Game Asset API creates a transparent character design, action frames, and a sprite sheet from a single request. It requires the SDXL Base 1.0 checkpoint, Pixel Art XL LoRA, BiRefNet background-removal model, and the WAN 2.2 image-to-video UNet, text encoder, and VAE. Install the verified SDXL, Pixel Art XL, and BiRefNet models with:
+
+```powershell
+E:\ComfyUI\.venv\Scripts\python.exe scripts\install_game_asset_models.py
+```
+
+Install the WAN files required by the action workflow before starting the API: `wan2.2_ti2v_5B_fp16.safetensors`, `umt5_xxl_fp8_e4m3fn_scaled.safetensors`, and `wan2.2_vae.safetensors`. Keep ComfyUI running on `127.0.0.1:8188`; the API connects to that local ComfyUI prompt service.
+
+Export the representative ComfyUI workflow JSON files, then start the API:
+
+```powershell
+E:\ComfyUI\.venv\Scripts\python.exe scripts\export_game_asset_workflows.py
+E:\ComfyUI\.venv\Scripts\python.exe -m game_asset_api
+```
+
+The API listens on `http://127.0.0.1:8190` by default. To expose it only to a trusted LAN, set `GAME_ASSET_API_HOST=0.0.0.0` before starting it. The first release has no authentication, so do not expose it to untrusted networks.
+
+### POST /v1/game-assets
+
+Submit a JSON job request. `camera_prompt` is required when `camera` is `custom`.
+
+```json
+{
+  "character_prompt": "armored knight with a blue tabard",
+  "action_prompt": "idle breathing animation",
+  "frame_count": 8,
+  "camera": "custom",
+  "camera_prompt": "side view, full body, centered",
+  "seed": 42,
+  "sprite_size": 128
+}
+```
+
+The request is asynchronous. A successful `POST /v1/game-assets` returns `202 Accepted` with a `job_id` and `queued` status. Poll `GET /v1/jobs/{job_id}` until it reaches `completed` or `failed`. Jobs progress through `queued`, `generating_character`, `generating_action`, and `postprocessing`; the final response provides `character_design` (a transparent character URL), `frames`, `spritesheet`, and `metadata` URLs under `/assets/{job_id}/`.
+
 
 # Running
 
