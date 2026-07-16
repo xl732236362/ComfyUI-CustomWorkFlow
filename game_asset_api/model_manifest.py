@@ -1,0 +1,93 @@
+"""Verified model specifications for the pixel game asset workflow."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256 as sha256_constructor
+from hmac import compare_digest
+from pathlib import Path
+import os
+import subprocess
+
+
+_HASH_CHUNK_SIZE = 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class ModelSpec:
+    filename: str
+    relative_dir: str
+    url: str
+    size: int
+    sha256: str
+
+    def destination(self, root: Path) -> Path:
+        return root / "models" / self.relative_dir / self.filename
+
+
+MODEL_SPECS = (
+    ModelSpec(
+        filename="sd_xl_base_1.0.safetensors",
+        relative_dir="checkpoints",
+        url="https://hf-mirror.com/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors",
+        size=6_938_078_334,
+        sha256="31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b",
+    ),
+    ModelSpec(
+        filename="pixel-art-xl.safetensors",
+        relative_dir="loras",
+        url="https://hf-mirror.com/nerijs/pixel-art-xl/resolve/main/pixel-art-xl.safetensors",
+        size=170_543_052,
+        sha256="4234637cb80c998f41e348e6a6cb6bc20d8d038b2b0f256b6129b3b5e353eef7",
+    ),
+    ModelSpec(
+        filename="BiRefNet-general-epoch_244.safetensors",
+        relative_dir="background_removal",
+        url="https://hf-mirror.com/ZhengPeng7/BiRefNet/resolve/main/model.safetensors",
+        size=444_473_596,
+        sha256="9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154",
+    ),
+)
+
+
+def verify_file(path: Path, size: int, sha256: str) -> bool:
+    """Return whether *path* is a complete file matching the expected digest."""
+    if not path.is_file() or path.stat().st_size != size:
+        return False
+
+    digest = sha256_constructor()
+    with path.open("rb") as file:
+        while chunk := file.read(_HASH_CHUNK_SIZE):
+            digest.update(chunk)
+    return compare_digest(digest.hexdigest(), sha256)
+
+
+def install(spec: ModelSpec, root: Path) -> Path:
+    """Download *spec* to *root* and promote it only after verification."""
+    destination = spec.destination(root)
+    if verify_file(destination, spec.size, spec.sha256):
+        return destination
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    partial = destination.with_name(f"{destination.name}.part")
+    subprocess.run(
+        [
+            "curl.exe",
+            "--fail",
+            "--location",
+            "--continue-at",
+            "-",
+            "--retry",
+            "10",
+            "--retry-all-errors",
+            "--output",
+            str(partial),
+            spec.url,
+        ],
+        check=True,
+    )
+    if not verify_file(partial, spec.size, spec.sha256):
+        raise RuntimeError(f"Downloaded model failed verification: {spec.filename}")
+
+    os.replace(partial, destination)
+    return destination
