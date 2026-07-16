@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from game_asset_api.contracts import parse_asset_request
+from game_asset_api.prompting import ACTION_NEGATIVE
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,6 +67,19 @@ def test_action_workflow_uses_reference_as_the_wan_start_image():
         "inputs": {"mask": ["13", 0]},
     }
     assert graph["14"]["inputs"]["alpha"] == ["17", 0]
+
+
+def test_action_workflow_uses_action_specific_temporal_negative_prompt():
+    workflows = _workflows_module()
+    request = parse_asset_request(
+        {"character_prompt": "knight", "action_prompt": "walk", "camera": "side"}
+    )
+
+    graph = workflows.build_action_workflow(
+        request, "job-1", "game_assets/job-1/reference.png"
+    )
+
+    assert graph["6"]["inputs"]["text"] == ACTION_NEGATIVE
 
 
 def test_reference_input_path_is_controlled_by_the_job_id():

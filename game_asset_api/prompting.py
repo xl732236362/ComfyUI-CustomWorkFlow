@@ -13,6 +13,17 @@ CAMERA_TEXT = {
 }
 PIXEL_STYLE = "pixel art, crisp readable silhouettes, limited color palette"
 NEGATIVE = "blurry, low quality, distorted, photorealistic, text, watermark"
+ACTION_CONTINUITY = (
+    "one continuous action, smooth sequential poses, stable silhouette, "
+    "grounded feet, no camera movement"
+)
+ACTION_NEGATIVE = ", ".join(
+    (
+        NEGATIVE,
+        "camera movement, viewpoint change, sudden pose change, flicker, "
+        "character morphing, extra limbs, duplicated limbs, foot sliding, floating",
+    )
+)
 
 
 def build_character_prompt(request: AssetRequest) -> str:
@@ -35,6 +46,7 @@ def build_action_prompt(request: AssetRequest) -> str:
             _resolved_camera_text(request),
             PIXEL_STYLE,
             "locked camera, consistent character identity",
+            ACTION_CONTINUITY,
         )
     )
 
