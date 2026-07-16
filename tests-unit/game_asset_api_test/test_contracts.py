@@ -2,8 +2,6 @@ import pytest
 
 from game_asset_api.contracts import RequestError, parse_asset_request
 from game_asset_api.prompting import (
-    ACTION_CONTINUITY,
-    ACTION_NEGATIVE,
     PIXEL_STYLE,
     build_action_prompt,
     build_character_prompt,
@@ -204,7 +202,7 @@ def test_side_camera_character_prompt_uses_requested_character_and_pixel_style()
     assert PIXEL_STYLE in prompt
 
 
-def test_action_prompt_uses_camera_style_identity_and_continuity_constraints():
+def test_action_prompt_uses_camera_style_and_identity_constraints():
     request = parse_asset_request(
         {
             "character_prompt": "knight",
@@ -219,6 +217,3 @@ def test_action_prompt_uses_camera_style_identity_and_continuity_constraints():
     assert "fixed front view" in prompt
     assert PIXEL_STYLE in prompt
     assert "locked camera, consistent character identity" in prompt
-    assert ACTION_CONTINUITY in prompt
-    assert "camera movement" in ACTION_NEGATIVE
-    assert "foot sliding" in ACTION_NEGATIVE

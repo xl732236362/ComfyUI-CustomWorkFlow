@@ -34,7 +34,7 @@
     "5": {
       "class_type": "CLIPTextEncode",
       "inputs": {
-        "text": "idle breathing animation, fixed side view, pixel art, crisp readable silhouettes, limited color palette, locked camera, consistent character identity, one continuous action, smooth sequential poses, stable silhouette, grounded feet, no camera movement",
+        "text": "idle breathing animation, fixed side view, pixel art, crisp readable silhouettes, limited color palette, locked camera, consistent character identity",
         "clip": [
           "2",
           0
@@ -44,7 +44,7 @@
     "6": {
       "class_type": "CLIPTextEncode",
       "inputs": {
-        "text": "blurry, low quality, distorted, photorealistic, text, watermark, camera movement, viewpoint change, sudden pose change, flicker, character morphing, extra limbs, duplicated limbs, foot sliding, floating",
+        "text": "blurry, low quality, distorted, photorealistic, text, watermark",
         "clip": [
           "2",
           0

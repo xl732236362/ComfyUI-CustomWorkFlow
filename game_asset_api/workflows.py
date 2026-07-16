@@ -6,12 +6,7 @@ import re
 
 from game_asset_api.contracts import AssetRequest
 from game_asset_api.postprocess import wan_source_frame_count
-from game_asset_api.prompting import (
-    ACTION_NEGATIVE,
-    NEGATIVE,
-    build_action_prompt,
-    build_character_prompt,
-)
+from game_asset_api.prompting import NEGATIVE, build_action_prompt, build_character_prompt
 
 
 Workflow = dict[str, dict[str, object]]
@@ -145,7 +140,7 @@ def build_action_workflow(
         },
         "6": {
             "class_type": "CLIPTextEncode",
-            "inputs": {"text": ACTION_NEGATIVE, "clip": ["2", 0]},
+            "inputs": {"text": NEGATIVE, "clip": ["2", 0]},
         },
         "7": {
             "class_type": "LoadBackgroundRemovalModel",
